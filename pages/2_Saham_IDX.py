@@ -75,18 +75,10 @@ with st.sidebar:
     risk_pct = st.number_input("Batas Risiko per Trade (%)", min_value=0.1, max_value=5.0, value=0.5, step=0.1, key="idx_risk")
     min_val_miliar = st.number_input("Min. Nilai Transaksi Harian (Rp Miliar)", min_value=0.0, value=1.0, step=0.5, key="idx_liq")
 
-    st.subheader("Notifikasi Telegram (Saham idx)")
-    tg_token = st.text_input("Bot Token Saham", value=_get_secret("IDX_TELEGRAM_BOT_TOKEN"), type="password", key="idx_tg_token")
-    tg_chat_id = st.text_input("Chat ID Grup", value=_get_secret("TELEGRAM_GROUP_CHAT_ID", "-1005996648421"), key="idx_tg_chat")
-    tg_topic_id = st.text_input("Topic ID", value=_get_secret("IDX_TELEGRAM_TOPIC_ID", "2"), key="idx_tg_topic")
-    auto_send_tg = st.checkbox("Otomatis kirim sinyal setelah scan", value=False, key="idx_auto_tg")
-
-    if st.button("🔔 Tes Bot Telegram", width="stretch", key="idx_tg_test"):
-        ok, msg = test_telegram_connection(tg_token, tg_chat_id, topic_id=tg_topic_id)
-        if ok:
-            st.success("Pesan tes berhasil masuk ke topik Saham idx!")
-        else:
-            st.error(f"Gagal kirim ke Telegram: {msg}")
+    tg_token = _get_secret("IDX_TELEGRAM_BOT_TOKEN")
+    tg_chat_id = _get_secret("TELEGRAM_GROUP_CHAT_ID", "-1005996648421")
+    tg_topic_id = _get_secret("IDX_TELEGRAM_TOPIC_ID", "2")
+    auto_send_tg = False
 
 tab_screener, tab_chart, tab_news = st.tabs(["🔎 All-IDX Screener", "📈 Chart & Berita Emiten", "📰 Market News Feed"])
 
