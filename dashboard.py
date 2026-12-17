@@ -6,7 +6,17 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
 
-st.set_page_config(page_title="Dashboard Crypto + UT Bot", layout="wide")
+st.set_page_config(page_title="Dashboard Crypto + UT Bot + Hull Suite", layout="wide")
+
+# Fungsi bantu WMA untuk Hull Moving Average (HMA)
+def wma(series, length):
+    weights = np.arange(1, length + 1)
+    return series.rolling(length).apply(lambda prices: np.dot(prices, weights) / weights.sum(), raw=True)
+
+def hma(series, length):
+    half_length = max(int(length / 2), 1)
+    sqrt_length = max(int(np.sqrt(length)), 1)
+    return wma(2 * wma(series, half_length) - wma(series, length), sqrt_length)
 
 # Sidebar pengaturan
 st.sidebar.header("Pengaturan")
@@ -24,14 +34,18 @@ st.sidebar.subheader("Setting UT Bot Alerts")
 ut_key = st.sidebar.number_input("Key Value (Sensitivity)", min_value=0.5, max_value=5.0, value=1.0, step=0.5)
 ut_atr_period = st.sidebar.number_input("ATR Period", min_value=1, max_value=50, value=10, step=1)
 
+st.sidebar.subheader("Setting Hull Suite")
+hull_len = st.sidebar.number_input("Hull Length", min_value=10, max_value=200, value=55, step=5)
+show_hull = st.sidebar.checkbox("Tampilkan Hull Suite", value=True)
+
 auto_refresh = st.sidebar.checkbox("Auto-refresh tiap 60 detik", value=True)
 if st.sidebar.button("Refresh Sekarang"):
     st.rerun()
 
-st.title(f"Dashboard {symbol} ({timeframe}) + UT Bot Alerts")
+st.title(f"Dashboard {symbol} ({timeframe}) + UT Bot & Hull Suite")
 
-# Ambil data dari OKX
-exchange = ccxt.indodax()
+# Ambil data dari Bybit
+exchange = ccxt.bybit()
 ohlcv = exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=250)
 df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
 df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
@@ -40,6 +54,11 @@ df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
 df['EMA_21'] = df['close'].ewm(span=21, adjust=False).mean()
 df['EMA_50'] = df['close'].ewm(span=50, adjust=False).mean()
 df['EMA_200'] = df['close'].ewm(span=200, adjust=False).mean()
+
+# Hitung Hull Suite (MHULL & SHULL)
+df['HMA'] = hma(df['close'], hull_len)
+df['MHULL'] = df['HMA']
+df['SHULL'] = df['HMA'].shift(2)
 
 # Hitung StochRSI (14, 3, 3)
 delta = df['close'].diff()
@@ -89,12 +108,15 @@ for i in range(1, len(df)):
 df['UT_Stop'] = trail
 df['UT_Signal'] = pos
 
-# Metrik utama
+# Status tren Hull Suite
 terakhir = df.iloc[-1]
+hull_trend = "BULLISH 🟢" if terakhir['MHULL'] > terakhir['SHULL'] else "BEARISH 🔴"
+
+# Metrik utama
 col1, col2, col3, col4, col5 = st.columns(5)
 col1.metric("Harga Sekarang", f"${terakhir['close']:,.2f}")
-col2.metric("EMA 21", f"${terakhir['EMA_21']:,.2f}")
-col3.metric("EMA 50", f"${terakhir['EMA_50']:,.2f}")
+col2.metric("Hull Suite", hull_trend, f"${terakhir['MHULL']:,.2f}")
+col3.metric("EMA 21 / 50", f"${terakhir['EMA_21']:,.0f} / ${terakhir['EMA_50']:,.0f}")
 col4.metric("EMA 200", f"${terakhir['EMA_200']:,.2f}")
 col5.metric("StochRSI %K / %D", f"{terakhir['StochRSI_K']:.1f} / {terakhir['StochRSI_D']:.1f}")
 
@@ -108,7 +130,7 @@ fig = make_subplots(
     shared_xaxes=True,
     vertical_spacing=0.08,
     row_heights=[0.7, 0.3],
-    subplot_titles=(f"Candlestick + UT Bot Alerts ({symbol})", "StochRSI (14, 3, 3)")
+    subplot_titles=(f"Candlestick + UT Bot + Hull Suite ({symbol})", "StochRSI (14, 3, 3)")
 )
 
 # Candlestick
@@ -121,11 +143,26 @@ fig.add_trace(go.Candlestick(
     name='Harga'
 ), row=1, col=1)
 
+# Pita Hull Suite (Hijau saat Bullish, Merah saat Bearish)
+if show_hull:
+    bull_mhull = np.where(data_grafik['MHULL'] >= data_grafik['SHULL'], data_grafik['MHULL'], np.nan)
+    bull_shull = np.where(data_grafik['MHULL'] >= data_grafik['SHULL'], data_grafik['SHULL'], np.nan)
+    bear_mhull = np.where(data_grafik['MHULL'] < data_grafik['SHULL'], data_grafik['MHULL'], np.nan)
+    bear_shull = np.where(data_grafik['MHULL'] < data_grafik['SHULL'], data_grafik['SHULL'], np.nan)
+
+    # Bullish Band
+    fig.add_trace(go.Scatter(x=data_grafik['timestamp'], y=bull_mhull, line=dict(color='#00E676', width=2), name='Hull Bullish', showlegend=True), row=1, col=1)
+    fig.add_trace(go.Scatter(x=data_grafik['timestamp'], y=bull_shull, line=dict(color='#00E676', width=0), fill='tonexty', fillcolor='rgba(0, 230, 118, 0.2)', showlegend=False), row=1, col=1)
+
+    # Bearish Band
+    fig.add_trace(go.Scatter(x=data_grafik['timestamp'], y=bear_mhull, line=dict(color='#FF1744', width=2), name='Hull Bearish', showlegend=True), row=1, col=1)
+    fig.add_trace(go.Scatter(x=data_grafik['timestamp'], y=bear_shull, line=dict(color='#FF1744', width=0), fill='tonexty', fillcolor='rgba(255, 23, 68, 0.2)', showlegend=False), row=1, col=1)
+
 # Garis EMA & UT Trailing Stop
-fig.add_trace(go.Scatter(x=data_grafik['timestamp'], y=data_grafik['EMA_21'], line=dict(color='#2962FF', width=1.2), name='EMA 21'), row=1, col=1)
-fig.add_trace(go.Scatter(x=data_grafik['timestamp'], y=data_grafik['EMA_50'], line=dict(color='#FF6D00', width=1.2), name='EMA 50'), row=1, col=1)
-fig.add_trace(go.Scatter(x=data_grafik['timestamp'], y=data_grafik['EMA_200'], line=dict(color='#E91E63', width=1.2), name='EMA 200'), row=1, col=1)
-fig.add_trace(go.Scatter(x=data_grafik['timestamp'], y=data_grafik['UT_Stop'], line=dict(color='#00E676', width=1.5, dash='dot'), name='UT Trailing Stop'), row=1, col=1)
+fig.add_trace(go.Scatter(x=data_grafik['timestamp'], y=data_grafik['EMA_21'], line=dict(color='#2962FF', width=1.1), name='EMA 21'), row=1, col=1)
+fig.add_trace(go.Scatter(x=data_grafik['timestamp'], y=data_grafik['EMA_50'], line=dict(color='#FF6D00', width=1.1), name='EMA 50'), row=1, col=1)
+fig.add_trace(go.Scatter(x=data_grafik['timestamp'], y=data_grafik['EMA_200'], line=dict(color='#E91E63', width=1.1), name='EMA 200'), row=1, col=1)
+fig.add_trace(go.Scatter(x=data_grafik['timestamp'], y=data_grafik['UT_Stop'], line=dict(color='#FFFFFF', width=1.2, dash='dot'), name='UT Trailing Stop'), row=1, col=1)
 
 # Label BUY (Hijau di bawah candle)
 if not buy_signals.empty:
@@ -168,7 +205,7 @@ fig.update_layout(
 fig.update_yaxes(title_text="Harga (USDT)", row=1, col=1)
 fig.update_yaxes(title_text="StochRSI", range=[0, 100], row=2, col=1)
 
-st.plotly_chart(fig, use_container_width=True)
+st.plotly_chart(fig, width='stretch')
 
 if auto_refresh:
     time.sleep(60)
