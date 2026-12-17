@@ -147,7 +147,7 @@ fng_val, fng_label = ambil_fear_greed()
 vix_val, vix_diff = ambil_vix()
 fut = ambil_data_futures(symbol)
 fr_str = f"{fut['funding']:+.4f}%" if fut['funding'] is not None else "-"
-oi_str = f"${fut['oi']/1e6:,.1f}M" if fut['oi'] is not None else "-"
+oi_str = f"{fut['oi']/1e3:,.1f}K koin" if fut['sumber'] == "OKX" and fut['oi'] is not None else (f"${fut['oi']/1e6:,.1f}M" if fut['oi'] is not None else "-")
 
 df['EMA_20'] = df['close'].ewm(span=20, adjust=False).mean()
 df['EMA_50'] = df['close'].ewm(span=50, adjust=False).mean()
@@ -301,15 +301,18 @@ box_fn(
     f"**Dasar Alasan:** " + " • ".join(alasan)
 )
 
-c1, c2, c3, c4, c5, c6, c7, c8 = st.columns(8)
-c1.metric("Harga Close", f"Rp {c['close']:,.0f}")
-c2.metric("Rezim", rezim)
-c3.metric("EMA 20/50", ema_trend)
-c4.metric("MACD", macd_trend)
-c5.metric("StochRSI", f"{c['StochRSI_K']:.0f}/{c['StochRSI_D']:.0f}")
-c6.metric("Fear & Greed", f"{fng_val if fng_val is not None else '-'}/100", fng_label)
-c7.metric("VIX", f"{vix_val:.2f}" if vix_val is not None else "-", f"{vix_diff:+.2f}" if vix_diff is not None else None)
-c8.metric(f"Funding ({fut['sumber']})", fr_str, f"OI: {oi_str}")
+# Pecah jadi 2 baris (4 kolom x 2) supaya tidak ada teks yang kepotong
+r1c1, r1c2, r1c3, r1c4 = st.columns(4)
+r1c1.metric("Harga Close", f"Rp {c['close']:,.0f}")
+r1c2.metric("Rezim Pasar", rezim)
+r1c3.metric("EMA 20/50", ema_trend)
+r1c4.metric("MACD", macd_trend)
+
+r2c1, r2c2, r2c3, r2c4 = st.columns(4)
+r2c1.metric("StochRSI", f"{c['StochRSI_K']:.0f}/{c['StochRSI_D']:.0f}")
+r2c2.metric("Fear & Greed", f"{fng_val if fng_val is not None else '-'}/100", fng_label)
+r2c3.metric("VIX Index", f"{vix_val:.2f}" if vix_val is not None else "-", f"{vix_diff:+.2f}" if vix_diff is not None else None)
+r2c4.metric(f"Funding ({fut['sumber']})", fr_str, f"OI: {oi_str}")
 
 data_grafik = df.tail(80).copy()
 buy_signals = data_grafik[data_grafik['UT_Signal'] == 1]
