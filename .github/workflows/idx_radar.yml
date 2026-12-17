@@ -1,0 +1,27 @@
+name: IDX Radar Alert
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Senin-Jumat dalam UTC (= 08:45, 10:00, 14:30, 16:15 WIB)
+    - cron: "45 1 * * 1-5"
+    - cron: "0 3 * * 1-5"
+    - cron: "30 7 * * 1-5"
+    - cron: "15 9 * * 1-5"
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run IDX scan & send Telegram
+        env:
+          IDX_TELEGRAM_BOT_TOKEN: ${{ secrets.IDX_TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_GROUP_CHAT_ID: ${{ secrets.TELEGRAM_GROUP_CHAT_ID }}
+          IDX_TELEGRAM_TOPIC_ID: ${{ secrets.IDX_TELEGRAM_TOPIC_ID }}
+        run: python idx_bot_once.py
