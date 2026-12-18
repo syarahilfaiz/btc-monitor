@@ -267,11 +267,11 @@ def hitung_kesimpulan(c, fng_val, vix_val, tf):
     }
     est_hold = hold_map.get(tf, "1–4 jam")
 
-    if skor >= 3:
+    if skor >= 2.5:
         keputusan = "🟢 TIME TO BUY (LONG) — Kuat"
     elif skor >= 1.5:
         keputusan = "🟢 CENDERUNG BUY"
-    elif skor <= -3:
+    elif skor <= -2.5:
         keputusan = "🔴 TIME TO SELL (SHORT) — Kuat"
     elif skor <= -1.5:
         keputusan = "🔴 CENDERUNG SELL"
@@ -369,12 +369,12 @@ def scan_pasar():
                     konf_bb = f"BB Upper: `{'Ya' if c['high'] >= c['BB_Upper'] else 'Tidak'}`"
                     arah_mss = "Bearish MSS + Retest di 5M"
                     tipe_log = "SWEEP HIGH"
-                elif skor >= 3.0:
+                elif skor >= 2.5:
                     judul_alert = "🚀 *ALERT: TIME TO BUY (KONFLUENSI KUAT)*"
                     konf_bb = f"BB Lower: `{'Ya' if c['low'] <= c['BB_Lower'] else 'Tidak'}`"
                     arah_mss = "Bullish MSS + Retest di 5M"
                     tipe_log = "TIME TO BUY"
-                elif skor <= -3.0:
+                elif skor <= -2.5:
                     judul_alert = "🔻 *ALERT: TIME TO SELL (KONFLUENSI KUAT)*"
                     konf_bb = f"BB Upper: `{'Ya' if c['high'] >= c['BB_Upper'] else 'Tidak'}`"
                     arah_mss = "Bearish MSS + Retest di 5M"
