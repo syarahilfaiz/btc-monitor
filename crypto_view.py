@@ -442,13 +442,13 @@ if rezim == "FREE FALL":
     keputusan = "🛑 DIBLOKIR — REZIM FREE FALL"
     box_fn = st.error
     est_hold = "STOP entry baru! Cuma urus exit/pengaman."
-elif skor >= 3:
+elif skor >= 2.5:
     keputusan = "🟢 TIME TO BUY (LONG) — Kuat"
     box_fn = st.success
 elif skor >= 1.5:
     keputusan = "🟢 CENDERUNG BUY (Tunggu Konfirmasi)"
     box_fn = st.info
-elif skor <= -3:
+elif skor <= -2.5:
     keputusan = "🔴 TIME TO SELL (SHORT) — Kuat"
     box_fn = st.error
 elif skor <= -1.5:
