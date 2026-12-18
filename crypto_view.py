@@ -1,4 +1,10 @@
+import html
+import re
 import time
+import xml.etree.ElementTree as ET
+from datetime import timedelta, timezone
+from email.utils import parsedate_to_datetime
+
 import ccxt
 import numpy as np
 import pandas as pd
@@ -12,6 +18,80 @@ st.set_page_config(page_title="Intraday Crypto Radar & Dashboard", layout="wide"
 
 DEFAULT_MODAL_RP = 15_000_000
 DEFAULT_RISK_PCT = 0.25  # 0,25%
+
+RSS_FEEDS = {
+    "CoinDesk": "https://www.coindesk.com/arc/outboundfeeds/rss/",
+    "Cointelegraph": "https://cointelegraph.com/rss",
+    "Decrypt": "https://decrypt.co/feed",
+}
+
+ASSET_ALIASES = {
+    "BTC": r"\b(bitcoin|btc)\b",
+    "ETH": r"\b(ethereum|eth|ether)\b",
+    "SOL": r"\b(solana|sol)\b",
+    "BNB": r"\b(bnb|binance coin)\b",
+    "XRP": r"\b(xrp|ripple)\b",
+}
+
+NEGASI = {
+    "not", "no", "never", "without", "unlikely",
+    "fails", "failed", "denies", "denied", "avoids", "avoid",
+    "don't", "doesn't", "didn't", "won't", "can't", "isn't",
+}
+
+SENTIMEN_PATTERNS = [
+    # Frasa prioritas (dicek duluan biar nggak kehitung dobel)
+    (r"\ball[- ]time high\b|\bath\b", "all-time high", 1.5),
+    (r"\brecord high\b", "record high", 1.5),
+    (r"\ball[- ]time low\b|\batl\b", "all-time low", -1.5),
+    (r"\betf inflows?\b", "ETF inflow", 1.5),
+    (r"\betf outflows?\b", "ETF outflow", -1.5),
+    (r"\bshort squeeze\b", "short squeeze", 1.0),
+    (r"\blong squeeze\b", "long squeeze", -1.0),
+    (r"\brate cuts?\b", "rate cut", 1.0),
+    (r"\brate hikes?\b", "rate hike", -1.0),
+    (r"\bbull run\b", "bull run", 1.2),
+    (r"\bbear market\b", "bear market", -1.2),
+    (r"\bsell[- ]?off\b", "sell-off", -1.2),
+    (r"\brug ?pull\b", "rug pull", -1.5),
+    (r"\bsec probe\b", "SEC probe", -1.2),
+    (r"\bbuy pressure\b", "buy pressure", 0.8),
+    # Positif
+    (r"\binflows?\b", "inflow", 1.0),
+    (r"\bbullish\b", "bullish", 1.0),
+    (r"\bapprove[sd]?\b|\bapproval\b", "approval", 1.2),
+    (r"\bsurg(?:e[sd]?|ing)\b", "surge", 1.0),
+    (r"\brall(?:y|ies|ied|ying)\b", "rally", 1.0),
+    (r"\bsoar(?:s|ed|ing)?\b", "soar", 1.0),
+    (r"\bbreakout\b", "breakout", 1.0),
+    (r"\brebound(?:s|ed|ing)?\b", "rebound", 0.8),
+    (r"\brecover(?:s|ed|y|ing)?\b", "recovery", 0.8),
+    (r"\badoption\b|\bpartnership\b", "adoption", 1.0),
+    (r"\baccumulat(?:e[sd]?|ing|ion)\b", "accumulation", 1.0),
+    (r"\bboost(?:s|ed|ing)?\b", "boost", 0.8),
+    (r"\bgain(?:s|ed|ing)?\b", "gain", 0.8),
+    (r"\bjump(?:s|ed|ing)?\b", "jump", 0.8),
+    (r"\bpositive\b|\boptimis(?:m|tic)\b|\bupgrade\b", "positive", 0.8),
+    (r"\bbuying\b", "buying", 0.7),
+    # Waspada / Red Flag
+    (r"\boutflows?\b", "outflow", -1.0),
+    (r"\bbearish\b", "bearish", -1.0),
+    (r"\breject(?:s|ed|ion)?\b", "reject", -1.2),
+    (r"\bcrash(?:es|ed|ing)?\b", "crash", -1.5),
+    (r"\bplung(?:e[sd]?|ing)\b", "plunge", -1.2),
+    (r"\bdump(?:s|ed|ing)?\b", "dump", -1.2),
+    (r"\bhack(?:s|ed|ing|er)?\b|\bexploit(?:s|ed|ing)?\b", "hack/exploit", -1.5),
+    (r"\bscam\b|\bfraud\b", "scam/fraud", -1.5),
+    (r"\blawsuit\b|\bsue[sd]?\b", "lawsuit", -1.2),
+    (r"\bban(?:s|ned|ning)?\b|\bcrackdown\b", "ban/crackdown", -1.2),
+    (r"\bbankrupt(?:cy)?\b|\binsolven(?:t|cy)\b", "bankruptcy", -1.5),
+    (r"\bdelist(?:s|ed|ing)?\b", "delist", -1.2),
+    (r"\bliquidat(?:e[sd]?|ion|ions)\b", "liquidation", -1.0),
+    (r"\bdrop(?:s|ped|ping)?\b|\bfall(?:s|ing)?\b|\bfell\b", "drop", -0.8),
+    (r"\bslump(?:s|ed|ing)?\b|\btumbl(?:e[sd]?|ing)\b", "slump", -1.0),
+    (r"\bpanic\b|\bfear\b|\bnegative\b|\bwarning\b|\bdelay(?:s|ed)?\b", "warning/fear", -0.8),
+    (r"\bdrain(?:s|ed|ing)?\b|\battack(?:s|ed)?\b", "attack/drain", -1.2),
+]
 
 st.sidebar.header("Pengaturan Chart")
 symbol = st.sidebar.selectbox(
@@ -94,7 +174,7 @@ def ambil_data_futures(symbol_indodax):
         open_interest = float(item["openInterestValue"])
         sumber = "Bybit"
     except Exception:
-        # 2. Fallback ke OKX Public API jika Bybit diblokir
+        # 2. Fallback ke OKX Public API kalo Bybit diblokir
         try:
             sym_okx = f"{coin}-USDT-SWAP"
             fr_res = requests.get(
@@ -112,6 +192,95 @@ def ambil_data_futures(symbol_indodax):
             pass
 
     return {"funding": funding_rate, "oi": open_interest, "sumber": sumber}
+
+
+def bersihkan_teks(teks):
+    if not teks:
+        return ""
+    teks = html.unescape(teks)
+    teks = re.sub(r"<[^>]+>", "", teks)
+    return re.sub(r"\s+", " ", teks).strip()
+
+
+def analisis_sentimen_berita(judul):
+    teks = judul.lower()
+    skor = 0.0
+    pemicu = []
+    used_spans = []
+
+    for pola, label, bobot in SENTIMEN_PATTERNS:
+        m = re.search(pola, teks)
+        if not m:
+            continue
+        start, end = m.span()
+        if any(not (end <= s or start >= e) for s, e in used_spans):
+            continue
+        used_spans.append((start, end))
+
+        kata_sebelum = re.findall(r"[a-z']+", teks[:start])[-2:]
+        terkena_negasi = any(w in NEGASI for w in kata_sebelum)
+        eff_bobot = -bobot if terkena_negasi else bobot
+        skor += eff_bobot
+        pemicu.append(f"negasi {label}" if terkena_negasi else label)
+
+    if skor >= 0.7:
+        return "Positif", "🟢", skor, pemicu
+    elif skor <= -0.7:
+        return "Waspada / Red Flag", "🚨", skor, pemicu
+    return "Netral", "⚪", skor, pemicu
+
+
+@st.cache_data(ttl=600)
+def ambil_berita_kripto():
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; CryptoDashboard/1.0)"}
+    wib = timezone(timedelta(hours=7))
+    semua = []
+    judul_unik = set()
+    sumber_gagal = []
+
+    for sumber, url in RSS_FEEDS.items():
+        try:
+            res = requests.get(url, headers=headers, timeout=8)
+            res.raise_for_status()
+            root = ET.fromstring(res.content)
+            items = root.findall(".//item")[:12]
+
+            for item in items:
+                title = bersihkan_teks(item.findtext("title"))
+                link = (item.findtext("link") or "").strip()
+                pub_raw = (item.findtext("pubDate") or "").strip()
+                if not title:
+                    continue
+
+                key = title.lower()
+                if key in judul_unik:
+                    continue
+                judul_unik.add(key)
+
+                ts_sort = 0.0
+                waktu_wib = "-"
+                if pub_raw:
+                    try:
+                        dt = parsedate_to_datetime(pub_raw)
+                        if dt.tzinfo is None:
+                            dt = dt.replace(tzinfo=timezone.utc)
+                        ts_sort = dt.timestamp()
+                        waktu_wib = dt.astimezone(wib).strftime("%d %b %H:%M WIB")
+                    except Exception:
+                        waktu_wib = pub_raw[:22]
+
+                semua.append({
+                    "source": sumber,
+                    "title": title,
+                    "link": link,
+                    "waktu_wib": waktu_wib,
+                    "ts_sort": ts_sort,
+                })
+        except Exception:
+            sumber_gagal.append(sumber)
+
+    semua.sort(key=lambda x: x["ts_sort"], reverse=True)
+    return semua, sumber_gagal
 
 
 def deteksi_rezim(df, fng_val, vix_val):
@@ -142,6 +311,7 @@ def cek_liquidity_sweep(df, lookback=15):
     return sweep_low, sweep_high, prev_low, prev_high
 
 
+# Ambil data pasar
 df = ambil_data(symbol, timeframe)
 fng_val, fng_label = ambil_fear_greed()
 vix_val, vix_diff = ambil_vix()
@@ -149,6 +319,7 @@ fut = ambil_data_futures(symbol)
 fr_str = f"{fut['funding']:+.4f}%" if fut['funding'] is not None else "-"
 oi_str = f"{fut['oi']/1e3:,.1f}K koin" if fut['sumber'] == "OKX" and fut['oi'] is not None else (f"${fut['oi']/1e6:,.1f}M" if fut['oi'] is not None else "-")
 
+# Hitung indikator
 df['EMA_20'] = df['close'].ewm(span=20, adjust=False).mean()
 df['EMA_50'] = df['close'].ewm(span=50, adjust=False).mean()
 df['EMA_200'] = df['close'].ewm(span=200, adjust=False).mean()
@@ -217,6 +388,7 @@ sweep_low, sweep_high, prev_low, prev_high = cek_liquidity_sweep(df)
 macd_trend = "BULLISH 🟢" if c['MACD'] > c['MACD_Signal'] else "BEARISH 🔴"
 ema_trend = "BULLISH 🟢" if c['EMA_20'] > c['EMA_50'] else "BEARISH 🔴"
 
+# Skoring utama (tetap sinkron sama monitor.py)
 skor = 0.0
 alasan = []
 
@@ -301,7 +473,7 @@ box_fn(
     f"**Dasar Alasan:** " + " • ".join(alasan)
 )
 
-# Pecah jadi 2 baris (4 kolom x 2) supaya tidak ada teks yang kepotong
+# 2 baris (4 kolom x 2) biar nggak ada teks kepotong
 r1c1, r1c2, r1c3, r1c4 = st.columns(4)
 r1c1.metric("Harga Close", f"Rp {c['close']:,.0f}")
 r1c2.metric("Rezim Pasar", rezim)
@@ -378,6 +550,93 @@ fig.update_yaxes(title_text="StochRSI", range=[0, 100], row=2, col=1)
 fig.update_yaxes(title_text="MACD", row=3, col=1)
 st.plotly_chart(fig, width='stretch')
 
+# ==========================================================
+# PANEL BERITA KRIPTO & SENTIMEN (Gaya list ringkas)
+# ==========================================================
+st.divider()
+st.subheader("📰 Berita Kripto & Arah Sentimen")
+
+coin_aktif = symbol.split("/")[0]
+raw_berita, sumber_gagal = ambil_berita_kripto()
+
+berita_terolah = []
+for item in raw_berita:
+    label_tampil, ikon, skor_s, pemicu = analisis_sentimen_berita(item["title"])
+    salinan = dict(item)
+    salinan["sentimen"] = label_tampil
+    salinan["ikon"] = ikon
+    salinan["skor_sentimen"] = skor_s
+    salinan["pemicu"] = pemicu
+    berita_terolah.append(salinan)
+
+cakupan = st.radio(
+    "Cakupan Berita",
+    ["Semua Crypto", f"Khusus {coin_aktif}"],
+    horizontal=True
+)
+
+pilihan_filter = st.multiselect(
+    "Filter Sentimen",
+    ["Positif", "Netral", "Waspada / Red Flag"],
+    default=["Positif", "Netral", "Waspada / Red Flag"]
+)
+
+if cakupan == f"Khusus {coin_aktif}":
+    pola_koin = ASSET_ALIASES.get(coin_aktif, rf"\b{re.escape(coin_aktif.lower())}\b")
+    berita_cakupan = [b for b in berita_terolah if re.search(pola_koin, b["title"].lower())]
+else:
+    berita_cakupan = berita_terolah
+
+if not berita_terolah:
+    st.warning("Berita lagi belum bisa diambil dari feed RSS. Coba klik Refresh Sekarang bentar lagi.")
+elif not berita_cakupan:
+    st.info(f"Belum ketemu berita terbaru yang nyebut {coin_aktif}. Ganti cakupan ke Semua Crypto buat liat sentimen pasar umum.")
+else:
+    jml_total = len(berita_cakupan)
+    jml_pos = sum(1 for b in berita_cakupan if b["sentimen"] == "Positif")
+    jml_neg = sum(1 for b in berita_cakupan if b["sentimen"] == "Waspada / Red Flag")
+    jml_net = jml_total - jml_pos - jml_neg
+    skor_total = sum(b["skor_sentimen"] for b in berita_cakupan)
+
+    if jml_pos > jml_neg:
+        arah_news = "🟢 SENTIMEN BERITA: CENDERUNG POSITIF"
+        news_box = st.success
+    elif jml_neg > jml_pos:
+        arah_news = "🚨 SENTIMEN BERITA: WASPADA / RED FLAG"
+        news_box = st.error
+    else:
+        arah_news = "⚪ SENTIMEN BERITA: NETRAL / CAMPURAN"
+        news_box = st.info
+
+    news_box(
+        f"**{arah_news}** (Skor Kumulatif: `{skor_total:+.1f}` dari `{jml_total}` berita)  \n"
+        f"Positif: `{jml_pos}` | Netral: `{jml_net}` | Waspada / Red Flag: `{jml_neg}` — validasi tambahan aja, skor utama `6.5` tetap sama kayak `monitor.py`."
+    )
+
+    berita_tampil = [b for b in berita_cakupan if b["sentimen"] in pilihan_filter]
+
+    if not pilihan_filter:
+        st.info("Pilih minimal satu label di Filter Sentimen.")
+    elif not berita_tampil:
+        st.info("Nggak ada berita yang cocok sama filter yang dipilih.")
+    else:
+        baris_list = []
+        for b in berita_tampil[:15]:
+            judul_aman = b["title"].replace("[", "(").replace("]", ")")
+            link_aman = b["link"]
+            if link_aman.startswith(("http://", "https://")):
+                teks_judul = f"[{judul_aman}]({link_aman})"
+            else:
+                teks_judul = judul_aman
+            baris_list.append(
+                f"* {b['ikon']} **{b['source']}** | {teks_judul} `[{b['sentimen']}]`"
+            )
+        st.markdown("\n".join(baris_list))
+        st.caption("Update RSS otomatis tiap 10 menit · Sumber: CoinDesk, Cointelegraph, Decrypt")
+
+if sumber_gagal:
+    st.caption(f"Feed yang lagi nggak merespons: {', '.join(sumber_gagal)}")
+
 st.divider()
 c_calc, c_check = st.columns([1.2, 1])
 
@@ -416,8 +675,8 @@ with c_check:
     st.subheader("✅ Checklist Sebelum Entry")
     st.checkbox("1. Tren 4H / 1D & zona support/resistance 1H jelas")
     st.checkbox("2. CoinGlass (OI, Funding, Liquidation) sudah dicek")
-    st.checkbox("3. Terjadi Liquidity Sweep di 15M")
-    st.checkbox("4. Muncul MSS + Retest valid di 5M")
+    st.checkbox("3. Berita besar & sentimen pasar hari ini sudah dicek")
+    st.checkbox("4. Terjadi Liquidity Sweep di 15M & MSS + Retest di 5M")
     st.checkbox("5. Risk/Reward minimal 1:2 & margin Isolated")
 
 if auto_refresh:
