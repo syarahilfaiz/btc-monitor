@@ -438,32 +438,47 @@ hold_map = {
 }
 est_hold = hold_map.get(timeframe, "1–4 jam")
 
+SKOR_KUAT = 2.5
+SKOR_ARAH = 1.5
+
 if rezim == "FREE FALL":
     keputusan = "🛑 DIBLOKIR — REZIM FREE FALL"
     box_fn = st.error
     est_hold = "STOP entry baru! Cuma urus exit/pengaman."
-elif skor >= 2.5:
+elif sweep_low and sweep_high:
+    keputusan = "⚠️ SINYAL KONFLIK — WAIT (Sweep Dua Arah)"
+    box_fn = st.warning
+    est_hold = "Jangan buka posisi dulu"
+elif sweep_low and skor <= -SKOR_ARAH:
+    keputusan = "⚠️ SINYAL KONFLIK — WAIT (Sweep Low vs Skor Bearish)"
+    box_fn = st.warning
+    est_hold = "Jangan buka posisi dulu"
+elif sweep_high and skor >= SKOR_ARAH:
+    keputusan = "⚠️ SINYAL KONFLIK — WAIT (Sweep High vs Skor Bullish)"
+    box_fn = st.warning
+    est_hold = "Jangan buka posisi dulu"
+elif sweep_low and skor >= SKOR_ARAH:
+    keputusan = "🟢 RADAR LONG SEARAH (Sweep Low + Bullish)"
+    box_fn = st.success
+elif sweep_high and skor <= -SKOR_ARAH:
+    keputusan = "🔴 RADAR SHORT SEARAH (Sweep High + Bearish)"
+    box_fn = st.error
+elif skor >= SKOR_KUAT:
     keputusan = "🟢 TIME TO BUY (LONG) — Kuat"
     box_fn = st.success
-elif skor >= 1.5:
+elif skor >= SKOR_ARAH:
     keputusan = "🟢 CENDERUNG BUY (Tunggu Konfirmasi)"
     box_fn = st.info
-elif skor <= -2.5:
+elif skor <= -SKOR_KUAT:
     keputusan = "🔴 TIME TO SELL (SHORT) — Kuat"
     box_fn = st.error
-elif skor <= -1.5:
+elif skor <= -SKOR_ARAH:
     keputusan = "🔴 CENDERUNG SELL (Tunggu Konfirmasi)"
     box_fn = st.warning
 else:
     keputusan = "⚪ HOLD / WAIT (Pasar Netral)"
     box_fn = st.warning
     est_hold = "Jangan buka posisi baru"
-
-info_sweep = ""
-if sweep_low:
-    info_sweep = f" | ⚡ **LIQUIDITY SWEEP LOW** (`Rp {prev_low:,.0f}`)"
-elif sweep_high:
-    info_sweep = f" | ⚡ **LIQUIDITY SWEEP HIGH** (`Rp {prev_high:,.0f}`)"
 
 box_fn(
     f"### {keputusan}  (Skor: {skor:+.1f} / 6.5){info_sweep}\n"
