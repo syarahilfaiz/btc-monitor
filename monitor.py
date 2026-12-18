@@ -25,6 +25,11 @@ except ImportError:
     MAX_DAILY_LOSS_PCT = 0.0075
     EMERGENCY_BRAKE_ACTIVE = False
 
+# Pengaturan ambang sinyal & konflik
+SKOR_KUAT = 2.5
+SKOR_ARAH = 1.5
+KIRIM_ALERT_KONFLIK = True  # Ubah ke False kalo notif konflik mau di-skip total
+
 exchange = ccxt.indodax()
 
 last_alert_time = {}
@@ -37,7 +42,7 @@ COOLDOWN_MAP = {
     "1w": 43200    # 12 jam
 }
 
-# Pengaturan indikator (identik dengan dashboard.py)
+# Pengaturan indikator (identik dengan crypto_view.py)
 UT_KEY, UT_ATR_PERIOD = 1.0, 10
 BB_PERIOD, BB_STD = 20, 2.0
 MACD_FAST, MACD_SLOW, MACD_SIGNAL = 12, 26, 9
@@ -267,19 +272,19 @@ def hitung_kesimpulan(c, fng_val, vix_val, tf):
     }
     est_hold = hold_map.get(tf, "1–4 jam")
 
-    if skor >= 2.5:
-        keputusan = "🟢 TIME TO BUY (LONG) — Kuat"
-    elif skor >= 1.5:
-        keputusan = "🟢 CENDERUNG BUY"
-    elif skor <= -2.5:
-        keputusan = "🔴 TIME TO SELL (SHORT) — Kuat"
-    elif skor <= -1.5:
-        keputusan = "🔴 CENDERUNG SELL"
+    if skor >= SKOR_KUAT:
+        label_skor = "Bullish Kuat"
+    elif skor >= SKOR_ARAH:
+        label_skor = "Cenderung Bullish"
+    elif skor <= -SKOR_KUAT:
+        label_skor = "Bearish Kuat"
+    elif skor <= -SKOR_ARAH:
+        label_skor = "Cenderung Bearish"
     else:
-        keputusan = "⚪ HOLD / WAIT"
+        label_skor = "Netral"
         est_hold = "Jangan buka posisi baru"
 
-    return keputusan, skor, est_hold, alasan
+    return label_skor, skor, est_hold, alasan
 
 
 def cek_liquidity_sweep(df, lookback=15):
@@ -290,6 +295,152 @@ def cek_liquidity_sweep(df, lookback=15):
     sweep_low = (candle['low'] < prev_low) and (candle['close'] > prev_low)
     sweep_high = (candle['high'] > prev_high) and (candle['close'] < prev_high)
     return sweep_low, sweep_high, prev_low, prev_high
+
+
+def evaluasi_sinyal(sweep_low, sweep_high, skor, c, prev_low, prev_high, rezim):
+    bb_low_hit = c['low'] <= c['BB_Lower']
+    bb_high_hit = c['high'] >= c['BB_Upper']
+    catatan = []
+
+    if sweep_low and sweep_high:
+        return {
+            "judul": "⚠️ *SINYAL KONFLIK: SWEEP DUA ARAH*",
+            "arah_utama": "⚪ *WAIT / JANGAN ENTRY DULU*",
+            "arah_csv": "WAIT - Konflik (Sweep Dua Arah)",
+            "info_sweep": f"Swing Disapu: Low `Rp {prev_low:,.0f}` & High `Rp {prev_high:,.0f}`\n",
+            "konf_bb": f"BB: `Low {'Ya' if bb_low_hit else 'Tidak'} / High {'Ya' if bb_high_hit else 'Tidak'}`",
+            "aksi_validasi": f"Tembus & tahan atas `Rp {prev_high:,.0f}` = *LONG* | Bawah `Rp {prev_low:,.0f}` = *SHORT*",
+            "est_hold_override": "Jangan buka posisi dulu",
+            "is_konflik": True,
+            "catatan": ["Candle nyapu atas dan bawah sekaligus — volatilitas liar, rawan kena SL dua arah."],
+            "tipe_log": "KONFLIK DUA ARAH",
+        }
+
+    if sweep_low:
+        info_sweep = f"Swing Low Disapu: `Rp {prev_low:,.0f}`\n"
+        konf_bb = f"BB Lower: `{'Ya' if bb_low_hit else 'Tidak'}`"
+        if rezim == "RANGING" and not bb_low_hit:
+            catatan.append("⚠️ Rezim RANGING tapi BB Lower belum kesentuh — validitas sweep lebih lemah.")
+
+        if skor <= -SKOR_ARAH:
+            catatan.insert(0, f"⚡ Sweep Low ngasih peluang pantul naik, tapi skor indikator + makro masih bearish (`{skor:+.1f}`).")
+            return {
+                "judul": "⚠️ *SINYAL KONFLIK: SWEEP LOW vs SKOR BEARISH*",
+                "arah_utama": "⚪ *WAIT / JANGAN ENTRY DULU*",
+                "arah_csv": "WAIT - Konflik (Sweep Low vs Bearish)",
+                "info_sweep": info_sweep,
+                "konf_bb": konf_bb,
+                "aksi_validasi": f"Bullish MSS + Retest 5M = *LONG* | Tembus & tahan bawah `Rp {prev_low:,.0f}` = *SHORT*",
+                "est_hold_override": "Jangan buka posisi dulu",
+                "is_konflik": True,
+                "catatan": catatan,
+                "tipe_log": "KONFLIK SWEEP LOW",
+            }
+        elif skor >= SKOR_ARAH:
+            return {
+                "judul": "🟢 *RADAR LONG SEARAH: SWEEP LOW + SKOR BULLISH*",
+                "arah_utama": "🟢 *LONG*",
+                "arah_csv": "LONG (Searah)",
+                "info_sweep": info_sweep,
+                "konf_bb": konf_bb,
+                "aksi_validasi": "Tunggu *Bullish MSS + Retest di 5M*",
+                "est_hold_override": None,
+                "is_konflik": False,
+                "catatan": catatan,
+                "tipe_log": "SWEEP LOW SEARAH",
+            }
+        else:
+            catatan.insert(0, "Skor masih netral — jangan entry agresif sebelum konfirmasi 5M beneran kebentuk.")
+            return {
+                "judul": "🟢 *RADAR LONG (WASPADA): SWEEP LOW, SKOR NETRAL*",
+                "arah_utama": "🟢 *PANTAU LONG (Konfirmasi Ketat)*",
+                "arah_csv": "PANTAU LONG (Skor Netral)",
+                "info_sweep": info_sweep,
+                "konf_bb": konf_bb,
+                "aksi_validasi": "Tunggu *Bullish MSS + Retest di 5M*",
+                "est_hold_override": "Cuma setelah MSS + Retest 5M valid",
+                "is_konflik": False,
+                "catatan": catatan,
+                "tipe_log": "SWEEP LOW NETRAL",
+            }
+
+    if sweep_high:
+        info_sweep = f"Swing High Disapu: `Rp {prev_high:,.0f}`\n"
+        konf_bb = f"BB Upper: `{'Ya' if bb_high_hit else 'Tidak'}`"
+        if rezim == "RANGING" and not bb_high_hit:
+            catatan.append("⚠️ Rezim RANGING tapi BB Upper belum kesentuh — validitas sweep lebih lemah.")
+
+        if skor >= SKOR_ARAH:
+            catatan.insert(0, f"⚡ Sweep High ngasih peluang tolak turun, tapi skor indikator + makro masih bullish (`{skor:+.1f}`).")
+            return {
+                "judul": "⚠️ *SINYAL KONFLIK: SWEEP HIGH vs SKOR BULLISH*",
+                "arah_utama": "⚪ *WAIT / JANGAN ENTRY DULU*",
+                "arah_csv": "WAIT - Konflik (Sweep High vs Bullish)",
+                "info_sweep": info_sweep,
+                "konf_bb": konf_bb,
+                "aksi_validasi": f"Bearish MSS + Retest 5M = *SHORT* | Tembus & tahan atas `Rp {prev_high:,.0f}` = *LONG*",
+                "est_hold_override": "Jangan buka posisi dulu",
+                "is_konflik": True,
+                "catatan": catatan,
+                "tipe_log": "KONFLIK SWEEP HIGH",
+            }
+        elif skor <= -SKOR_ARAH:
+            return {
+                "judul": "🔴 *RADAR SHORT SEARAH: SWEEP HIGH + SKOR BEARISH*",
+                "arah_utama": "🔴 *SHORT*",
+                "arah_csv": "SHORT (Searah)",
+                "info_sweep": info_sweep,
+                "konf_bb": konf_bb,
+                "aksi_validasi": "Tunggu *Bearish MSS + Retest di 5M*",
+                "est_hold_override": None,
+                "is_konflik": False,
+                "catatan": catatan,
+                "tipe_log": "SWEEP HIGH SEARAH",
+            }
+        else:
+            catatan.insert(0, "Skor masih netral — jangan entry agresif sebelum konfirmasi 5M beneran kebentuk.")
+            return {
+                "judul": "🔴 *RADAR SHORT (WASPADA): SWEEP HIGH, SKOR NETRAL*",
+                "arah_utama": "🔴 *PANTAU SHORT (Konfirmasi Ketat)*",
+                "arah_csv": "PANTAU SHORT (Skor Netral)",
+                "info_sweep": info_sweep,
+                "konf_bb": konf_bb,
+                "aksi_validasi": "Tunggu *Bearish MSS + Retest di 5M*",
+                "est_hold_override": "Cuma setelah MSS + Retest 5M valid",
+                "is_konflik": False,
+                "catatan": catatan,
+                "tipe_log": "SWEEP HIGH NETRAL",
+            }
+
+    if skor >= SKOR_KUAT:
+        return {
+            "judul": "🚀 *ALERT LONG: KONFLUENSI KUAT*",
+            "arah_utama": "🟢 *LONG*",
+            "arah_csv": "LONG (Konfluensi Kuat)",
+            "info_sweep": "",
+            "konf_bb": f"BB Lower: `{'Ya' if bb_low_hit else 'Tidak'}`",
+            "aksi_validasi": "Tunggu *Bullish MSS + Retest di 5M*",
+            "est_hold_override": None,
+            "is_konflik": False,
+            "catatan": catatan,
+            "tipe_log": "TIME TO BUY",
+        }
+
+    if skor <= -SKOR_KUAT:
+        return {
+            "judul": "🔻 *ALERT SHORT: KONFLUENSI KUAT*",
+            "arah_utama": "🔴 *SHORT*",
+            "arah_csv": "SHORT (Konfluensi Kuat)",
+            "info_sweep": "",
+            "konf_bb": f"BB Upper: `{'Ya' if bb_high_hit else 'Tidak'}`",
+            "aksi_validasi": "Tunggu *Bearish MSS + Retest di 5M*",
+            "est_hold_override": None,
+            "is_konflik": False,
+            "catatan": catatan,
+            "tipe_log": "TIME TO SELL",
+        }
+
+    return None
 
 
 def kirim_daily_report():
@@ -346,7 +497,7 @@ def scan_pasar():
                 c = df.iloc[-2]
                 harga = c['close']
                 trend_ema = "BULLISH" if c['EMA_20'] > c['EMA_50'] else "BEARISH"
-                kesimpulan, skor, est_hold, alasan = hitung_kesimpulan(c, fng_val, vix_val, tf)
+                label_skor, skor, est_hold, alasan = hitung_kesimpulan(c, fng_val, vix_val, tf)
 
                 key = (symbol, tf)
                 last_t = last_alert_time.get(key, 0)
@@ -356,58 +507,49 @@ def scan_pasar():
                     print(f"  - {symbol} ({tf}) | REZIM: FREE FALL (Alert entry diblokir)")
                     continue
 
-                judul_alert, info_sweep, tipe_log = None, "", ""
-                if sweep_low:
-                    judul_alert = "🟢 *RADAR LONG: LIQUIDITY SWEEP LOW*"
-                    info_sweep = f"Swing Low Disapu: `Rp {prev_low:,.0f}`\n"
-                    konf_bb = f"BB Lower: `{'Ya' if c['low'] <= c['BB_Lower'] else 'Tidak'}`"
-                    arah_mss = "Bullish MSS + Retest di 5M"
-                    tipe_log = "SWEEP LOW"
-                elif sweep_high:
-                    judul_alert = "🔴 *RADAR SHORT: LIQUIDITY SWEEP HIGH*"
-                    info_sweep = f"Swing High Disapu: `Rp {prev_high:,.0f}`\n"
-                    konf_bb = f"BB Upper: `{'Ya' if c['high'] >= c['BB_Upper'] else 'Tidak'}`"
-                    arah_mss = "Bearish MSS + Retest di 5M"
-                    tipe_log = "SWEEP HIGH"
-                elif skor >= 2.5:
-                    judul_alert = "🚀 *ALERT: TIME TO BUY (KONFLUENSI KUAT)*"
-                    konf_bb = f"BB Lower: `{'Ya' if c['low'] <= c['BB_Lower'] else 'Tidak'}`"
-                    arah_mss = "Bullish MSS + Retest di 5M"
-                    tipe_log = "TIME TO BUY"
-                elif skor <= -2.5:
-                    judul_alert = "🔻 *ALERT: TIME TO SELL (KONFLUENSI KUAT)*"
-                    konf_bb = f"BB Upper: `{'Ya' if c['high'] >= c['BB_Upper'] else 'Tidak'}`"
-                    arah_mss = "Bearish MSS + Retest di 5M"
-                    tipe_log = "TIME TO SELL"
+                sinyal = evaluasi_sinyal(sweep_low, sweep_high, skor, c, prev_low, prev_high, rezim)
 
-                if judul_alert and boleh_kirim:
+                if sinyal and sinyal["is_konflik"] and not KIRIM_ALERT_KONFLIK:
+                    print(f"  - {symbol} ({tf}) | Rezim: {rezim} | {sinyal['arah_csv']} (Alert disembunyikan) | Skor: {skor:+.1f}")
+                    continue
+
+                if sinyal and boleh_kirim:
                     risk_disesuaikan = MAX_RISK_RP * pengali_risiko
                     alasan_text = "\n".join(alasan)
                     vix_str = f"{vix_val:.2f}" if vix_val is not None else "-"
+                    est_hold_tampil = sinyal["est_hold_override"] or est_hold
+                    baris_catatan = ("\n" + "\n".join(sinyal["catatan"])) if sinyal["catatan"] else ""
+
+                    if sinyal["is_konflik"]:
+                        baris_risiko = f"4. Skip dulu — kalo tetap maksa setelah validasi, max risk *Rp {risk_disesuaikan:,.0f}* | Min R:R *1:2*"
+                    else:
+                        baris_risiko = f"4. Max Risk Saat Ini: *Rp {risk_disesuaikan:,.0f}* | Min R:R *1:2*"
+
                     pesan = (
-                        f"{judul_alert}\n"
+                        f"{sinyal['judul']}\n"
                         f"Aset: *{symbol}* ({tf}) | Rezim: *{rezim}*\n"
                         f"Waktu: `{waktu_str}`\n"
                         f"Harga Close: `Rp {harga:,.0f}`\n"
-                        f"{info_sweep}"
-                        f"Trend (EMA 20/50): *{trend_ema}* | RSI: `{c['RSI_14']:.1f}` | {konf_bb}\n"
+                        f"{sinyal['info_sweep']}"
+                        f"Trend (EMA 20/50): *{trend_ema}* | RSI: `{c['RSI_14']:.1f}` | {sinyal['konf_bb']}\n"
                         f"StochRSI: `{c['StochRSI_K']:.1f}/{c['StochRSI_D']:.1f}` | FnG: `{fng_val}` | VIX: `{vix_str}`\n"
                         f"Futures ({fut['sumber']}): Funding `{fr_str}` | OI `{oi_str}`\n\n"
-                        f"📌 *Kesimpulan:* {kesimpulan}\n"
-                        f"Skor: `{skor:+.1f} / 6.5` | Est. Hold: `{est_hold}`\n"
-                        f"🚦 *Saran Rezim:* {saran_rezim}\n\n"
+                        f"📌 *Arah Utama:* {sinyal['arah_utama']}\n"
+                        f"Skor Indikator+Makro: `{skor:+.1f} / 6.5` ({label_skor})\n"
+                        f"Est. Hold: `{est_hold_tampil}`\n"
+                        f"🚦 *Saran Rezim:* {saran_rezim}{baris_catatan}\n\n"
                         f"💡 *Dasar Alasan:*\n{alasan_text}\n\n"
                         f"📋 *Checklist Sebelum Entry:*\n"
                         f"1. Cek tren 4H & zona 1H di TradingView\n"
                         f"2. Cek OI / Funding / Liquidation di CoinGlass\n"
-                        f"3. Tunggu *{arah_mss}*\n"
-                        f"4. Max Risk Saat Ini: *Rp {risk_disesuaikan:,.0f}* | Min R:R *1:2*\n\n"
+                        f"3. Validasi: {sinyal['aksi_validasi']}\n"
+                        f"{baris_risiko}\n\n"
                         f"🔗 Dashboard:\n{DASHBOARD_URL}"
                     )
                     kirim_telegram(pesan)
-                    catat_audit_log(waktu_str, symbol, tf, rezim, tipe_log, harga, kesimpulan, skor, fr_str, oi_str)
+                    catat_audit_log(waktu_str, symbol, tf, rezim, sinyal["tipe_log"], harga, sinyal["arah_csv"], skor, fr_str, oi_str)
                     last_alert_time[key] = sekarang
-                    print(f"  [ALERT] {symbol} ({tf}) [{rezim}] -> {kesimpulan} | FR: {fr_str}")
+                    print(f"  [ALERT] {symbol} ({tf}) [{rezim}] -> {sinyal['arah_csv']} | Skor: {skor:+.1f} | FR: {fr_str}")
                 else:
                     print(f"  - {symbol} ({tf}) | Rezim: {rezim} | Skor: {skor:+.1f} | FR: {fr_str}")
 
