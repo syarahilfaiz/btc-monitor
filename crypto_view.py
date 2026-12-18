@@ -479,6 +479,14 @@ else:
     keputusan = "⚪ HOLD / WAIT (Pasar Netral)"
     box_fn = st.warning
     est_hold = "Jangan buka posisi baru"
+    
+info_sweep = ""
+if sweep_low and sweep_high:
+    info_sweep = f" | ⚡ **SWEEP DUA ARAH** (Low `Rp {prev_low:,.0f}` & High `Rp {prev_high:,.0f}`)"
+elif sweep_low:
+    info_sweep = f" | ⚡ **LIQUIDITY SWEEP LOW** (`Rp {prev_low:,.0f}`)"
+elif sweep_high:
+    info_sweep = f" | ⚡ **LIQUIDITY SWEEP HIGH** (`Rp {prev_high:,.0f}`)"
 
 box_fn(
     f"### {keputusan}  (Skor: {skor:+.1f} / 6.5){info_sweep}\n"
